@@ -10,14 +10,25 @@ rem  All parsing runs line-by-line via "call :SUB" subroutines.
 rem ============================================================
 
 rem ---------- clock guard ----------
+rem  rc 3 = the bridge's OWN "clock wrong" verdict. Any other code
+rem  (9009 etc) means the binary did not run at all. AV quarantine of
+rem  retrobridge.exe looks exactly like a dead clock otherwise: split it.
+if exist "%DIR%retrobridge.exe" goto cg_probe
+echo [ERROR] retrobridge.exe is MISSING next to this bat.
+echo         Antivirus quarantine is the usual cause. Restore it from
+echo         the master copy and whitelist this folder, then retry.
+echo retrobridge.exe missing, AV quarantine?, abort >> "%LOG%"
+pause
+exit /b 4
+:cg_probe
 "%DIR%retrobridge.exe" -check >nul 2>nul
-if not errorlevel 3 goto c_ok
+if not "%ERRORLEVEL%"=="3" goto c_ok
 echo [WARN] System clock wrong. Trying NTP sync...
 echo clock wrong, trying NTP >> "%LOG%"
 net time /setsntp:ntp.aliyun.com >> "%LOG%" 2>&1
 w32tm /resync /force >> "%LOG%" 2>&1
 "%DIR%retrobridge.exe" -check >nul 2>nul
-if not errorlevel 3 goto c_ok
+if not "%ERRORLEVEL%"=="3" goto c_ok
 echo [ERROR] Clock still wrong - TLS cert checks WILL fail.
 echo         Fix date/time manually, or replace the CMOS battery.
 echo clock still wrong, abort >> "%LOG%"
