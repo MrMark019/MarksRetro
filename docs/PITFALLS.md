@@ -18,7 +18,9 @@
 3. **XP 构建原先是 `single_threaded = true`**（build-xp.zig）——任何 `std.Thread.spawn`
    直接 compileError。v3.7.2 起改为启用线程（看门狗需要），所用 API（CreateThread/Sleep/
    Peek/FlushConsoleInput）全部 XP 原生，无 Vista+ 依赖；`host test` 不编译 terminal.zig，
-   这类错误只有 XP 构建才能暴露——**每次改完必须双构建**。
+   这类错误只有 XP 构建才能暴露——**每次改完必须双构建**（实证：v3.7.2b 的 `wbuf`
+   shadow 编译错、以及一次把未含新代码的旧 dist 二进制提交上去，都是 XP 构建失败才暴露的。
+   **dist 里的 exe 必须验证是在源码修改之后重新拷贝的**，光 commit 源码不带二进制更新=骗git）。
 4. 构建产物验证铁律：**哈希对比现网部署**（本仓库 dist 的 v3.6e = `24EDAACE…`，
    v3.7 = `EB673C1D…`，v3.7.2 起 micro-agent + retrobridge 双双入库，`--version` 直接分出血统）。
 5. 从别的机器传编译资产：zip 会带出**双重同名目录**（解压后套一层），先摊平再干活。
