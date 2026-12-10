@@ -145,8 +145,8 @@ fn interruptWatchdog() void {
         if (silent > 8000 and since_beat >= 4000) {
             _ = g_beat_tick.swap(now, .release);
             const turn_s = (now -% g_turn_start.load(.acquire)) / 1000;
-            var wbuf: [128]u8 = undefined;
-            if (std.fmt.bufPrint(&wbuf, "  ... waiting - provider silent {d}s (turn {d}s; ESC or Ctrl+C interrupts)\n", .{ @divTrunc(silent, 1000), turn_s })) |line| {
+            var hbbuf: [128]u8 = undefined;
+            if (std.fmt.bufPrint(&hbbuf, "  ... waiting - provider silent {d}s (turn {d}s; ESC or Ctrl+C interrupts)\n", .{ @divTrunc(silent, 1000), turn_s })) |line| {
                 const stdout = std.fs.File.stdout();
                 setColor(CLR_DIM);
                 stdout.writeAll(line) catch {};
