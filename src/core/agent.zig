@@ -944,7 +944,7 @@ pub const Agent = struct {
             "exceeds the maximum",
         };
         for (pats) |p| {
-            if (std.mem.indexOfUi8(text, p) != null) return true;
+            if (std.ascii.indexOfIgnoreCase(text, p) != null) return true;
         }
         return false;
     }
