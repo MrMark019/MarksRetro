@@ -149,6 +149,7 @@ pub const Config = struct {
     keep_recent: u32 = 10,
     // Fork v3.6: console look, thinking display, tool loop cap
     console_color: bool = false, // false = plain black/white (Win7-friendly default)
+    console_wait_beats: bool = true, // v3.7.4: on-screen silence heartbeat lines
     thinking_display: ThinkingDisplay = .brief,
     max_tool_rounds: u32 = 30,
 
@@ -293,6 +294,9 @@ pub const Config = struct {
                 }
                 if (agent_val.object.get("color")) |v| {
                     if (v == .bool) self.console_color = v.bool;
+                }
+                if (agent_val.object.get("wait_beats")) |v| {
+                    if (v == .bool) self.console_wait_beats = v.bool;
                 }
             }
         }
@@ -470,6 +474,9 @@ pub const Config = struct {
             } else if (std.ascii.eqlIgnoreCase(key, "color")) {
                 if (std.ascii.eqlIgnoreCase(val, "on") or std.ascii.eqlIgnoreCase(val, "true") or std.ascii.eqlIgnoreCase(val, "1")) self.console_color = true;
                 if (std.ascii.eqlIgnoreCase(val, "off") or std.ascii.eqlIgnoreCase(val, "false") or std.ascii.eqlIgnoreCase(val, "0")) self.console_color = false;
+            } else if (std.ascii.eqlIgnoreCase(key, "wait_beats")) {
+                if (std.ascii.eqlIgnoreCase(val, "on") or std.ascii.eqlIgnoreCase(val, "true") or std.ascii.eqlIgnoreCase(val, "1")) self.console_wait_beats = true;
+                if (std.ascii.eqlIgnoreCase(val, "off") or std.ascii.eqlIgnoreCase(val, "false") or std.ascii.eqlIgnoreCase(val, "0")) self.console_wait_beats = false;
             } else if (std.ascii.eqlIgnoreCase(key, "upstream")) {
                 // Fork v3.6c: /upstream persistence, agent-side (belt for the
                 // bridge's upstream.txt). Must look like a URL or it is junk.
@@ -497,6 +504,7 @@ pub const Config = struct {
         try w.print("max_tool_rounds={d}\n", .{self.max_tool_rounds});
         try w.print("thinking_display={s}\n", .{@tagName(self.thinking_display)});
         try w.print("color={s}\n", .{if (self.console_color) "on" else "off"});
+        try w.print("wait_beats={s}\n", .{if (self.console_wait_beats) "true" else "false"});
         if (self.upstream.len > 0) try w.print("upstream={s}\n", .{self.upstream});
 
         const file = std.fs.cwd().createFile(path, .{ .truncate = true }) catch return;

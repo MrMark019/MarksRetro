@@ -91,6 +91,7 @@ var g_ctrl_tick = std.atomic.Value(u32).init(0); // last idle Ctrl+C (double-pre
 var g_last_activity = std.atomic.Value(u32).init(0); // GetTickCount of last sink output
 var g_turn_start = std.atomic.Value(u32).init(0); // GetTickCount when the turn armed
 var g_beat_tick = std.atomic.Value(u32).init(0); // last heartbeat line drawn
+var g_wait = std.atomic.Value(bool).init(true); // v3.7.4 /wait on|off heartbeat lines
 var console_in_handle: ?HANDLE = null; // null when stdin is redirected
 
 /// Any provider-driven output (text/thinking/tool/stage chunk) counts as activity.
@@ -142,7 +143,7 @@ fn interruptWatchdog() void {
         const now = GetTickCount();
         const silent: i32 = @bitCast(now -% g_last_activity.load(.acquire));
         const since_beat: i32 = @bitCast(now -% g_beat_tick.load(.acquire));
-        if (silent > 8000 and since_beat >= 4000) {
+        if (g_wait.load(.acquire) and silent > 8000 and since_beat >= 4000) {
             _ = g_beat_tick.swap(now, .release);
             const turn_s = (now -% g_turn_start.load(.acquire)) / 1000;
             var hbbuf: [128]u8 = undefined;
@@ -735,6 +736,7 @@ fn drawHelp(stdout: std.fs.File) !void {
         .{ "/plan  /build", "read-only planning / full access" },
         .{ "/compact", "summarize old context now" },
         .{ "/thinking brief|full", "collapse/expand thinking block" },
+        .{ "/wait on|off", "on-screen silence heartbeat" },
         .{ "/expand", "show last thinking in full" },
         .{ "/color on|off", "color scheme vs plain black/white" },
         .{ "ESC / Ctrl+C", "stop current reply (2x Ctrl+C when idle quits)" },
@@ -1444,6 +1446,7 @@ pub fn run(allocator: std.mem.Allocator, cfg: *config.Config) !void {
 
     // Fork v3.6: plain black/white look + interrupt plumbing
     g_color = cfg.console_color;
+    g_wait.store(cfg.console_wait_beats, .release);
     g_think_brief = cfg.thinking_display == .brief;
     initConsoleLook();
     initInterruptPlumbing(std.fs.File.stdin().handle);
@@ -1712,6 +1715,21 @@ fn handleCommand(
         setColor(CLR_INFO);
         try stdout.writeAll("\n  colors ");
         try stdout.writeAll(if (want) "ON (new output only)" else "off (plain black/white)");
+        try stdout.writeAll("\n\n");
+        resetColor();
+        return true;
+    }
+    // v3.7.4: /wait on|off - on-screen silence heartbeat lines. Off keeps
+    // the stream quiet; bridge.log still trails progress every 5s.
+    if (std.mem.startsWith(u8, cmd, "/wait")) {
+        const a = argAfter(cmd, 5);
+        const want: bool = if (a.len == 0) !(g_wait.load(.acquire)) else (std.mem.eql(u8, a, "on") or std.mem.eql(u8, a, "true") or std.mem.eql(u8, a, "1"));
+        g_wait.store(want, .release);
+        cfg.console_wait_beats = want;
+        cfg.saveSettingsFile("settings.txt") catch {};
+        setColor(CLR_INFO);
+        try stdout.writeAll("\n  waiting-line ");
+        try stdout.writeAll(if (want) "ON (after 8s of provider silence)" else "off (bridge.log still trails stream progress)");
         try stdout.writeAll("\n\n");
         resetColor();
         return true;

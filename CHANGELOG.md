@@ -1,5 +1,14 @@
 # Changelog — MarksRetro
 
+## v3.7.4 (2026-12-10)
+- `/wait on|off` - the on-screen silence heartbeat is now switchable and
+  persists to settings.txt (field feedback: "knowing it is alive: good,
+  the line every 4s: noisy"). Default stays ON. The bridge's 5s progress
+  trail in bridge.log is permanent by design and unaffected.
+- Reminder: thinking content display already exists - /thinking full keeps
+  the live [thinking] block open, /thinking brief collapses it, /expand
+  re-prints the last collapsed block
+
 ## v3.7.3 (2026-12-10)
 - Rate-limit self-heal: provider burst-throttle replies ("Request rate
   increased too quickly", 429, "throttl...") now back off (5s, then 15s,
