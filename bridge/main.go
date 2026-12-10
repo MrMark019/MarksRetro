@@ -307,6 +307,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	ttfb := time.Duration(0)
 	gapMax := time.Duration(0)
 	last := time.Now()
+	lastProg := time.Now()
 	for {
 		n, err := resp.Body.Read(buf)
 		now := time.Now()
@@ -325,6 +326,13 @@ func handler(w http.ResponseWriter, r *http.Request) {
 			}
 			if flusher != nil {
 				flusher.Flush()
+			}
+			// v3.7.2b: liveness trail DURING the stream - a completion line
+			// minutes later cannot tell "slow" from "dead"; this proves the
+			// bridge is still shuttling bytes (at most one line per 5s).
+			if time.Since(lastProg) >= 5*time.Second {
+				log.Printf("[bridge] %s streaming: %ds, %dB, chunks %d, gapmax %dms", r.URL.Path, int(time.Since(start).Seconds()), total, nchunks, gapMax.Nanoseconds()/1e6)
+				lastProg = time.Now()
 			}
 		}
 		if err != nil {

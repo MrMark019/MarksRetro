@@ -16,6 +16,12 @@
   dropped; one press = one interrupt)
 - Per-tool-round checkpoint saves: killing the agent mid-turn now costs at
   most the round in flight (lost a whole 16:40-16:41 tool chain today)
+- Liveness UX (v3.7.2b): bridge now logs a progress trail DURING streaming
+  (max one line per 5s: elapsed, bytes, chunks, gapmax) - before, silence
+  until the completion line made slow-vs-dead indistinguishable; and the
+  agent draws a dim heartbeat line every 4s when the provider goes quiet
+  >8s into a turn ("... waiting - provider silent Ns (ESC or Ctrl+C
+  interrupts)"), refreshed by per-chunk activity timestamps
 
 ## v3.7.1 (2026-12-10)
 - NEW TOOL view_image: the model can finally look at images BY ITSELF - it

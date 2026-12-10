@@ -87,7 +87,16 @@ var g_think_brief: bool = true; // thinking collapsed by default
 var g_busy = std.atomic.Value(bool).init(false); // a turn is in flight
 var g_stop = std.atomic.Value(bool).init(false); // user asked to stop it
 var g_ctrl_tick = std.atomic.Value(u32).init(0); // last idle Ctrl+C (double-press quit)
+// v3.7.2b: activity / silence-heartbeat bookkeeping (watchdog thread reads)
+var g_last_activity = std.atomic.Value(u32).init(0); // GetTickCount of last sink output
+var g_turn_start = std.atomic.Value(u32).init(0); // GetTickCount when the turn armed
+var g_beat_tick = std.atomic.Value(u32).init(0); // last heartbeat line drawn
 var console_in_handle: ?HANDLE = null; // null when stdin is redirected
+
+/// Any provider-driven output (text/thinking/tool/stage chunk) counts as activity.
+fn markActivity() void {
+    g_last_activity.store(GetTickCount(), .release);
+}
 
 fn ctrlHandler(ctl_type: DWORD) callconv(.winapi) BOOL {
     // Win32 truth: CTRL_C_EVENT = 0, CTRL_BREAK_EVENT = 1,
@@ -126,6 +135,24 @@ fn interruptWatchdog() void {
     while (true) {
         Sleep(100); // kernel32 direct: XP-native, no std threading layer needed
         if (!g_busy.load(.acquire)) continue;
+        // v3.7.2b: silence heartbeat. A healthy stream marks activity on
+        // every chunk; when the provider goes quiet >8s (thinking pause or
+        // an upstream stall), draw one dim waiting line every 4s so the user
+        // can tell "alive but silent" from "dead", with the interrupt hint.
+        const now = GetTickCount();
+        const silent: i32 = @bitCast(now -% g_last_activity.load(.acquire));
+        const since_beat: i32 = @bitCast(now -% g_beat_tick.load(.acquire));
+        if (silent > 8000 and since_beat >= 4000) {
+            _ = g_beat_tick.swap(now, .release);
+            const turn_s = (now -% g_turn_start.load(.acquire)) / 1000;
+            var wbuf: [128]u8 = undefined;
+            if (std.fmt.bufPrint(&wbuf, "  ... waiting - provider silent {d}s (turn {d}s; ESC or Ctrl+C interrupts)\n", .{ @divTrunc(silent, 1000), turn_s })) |line| {
+                const stdout = std.fs.File.stdout();
+                setColor(CLR_DIM);
+                stdout.writeAll(line) catch {};
+                resetColor();
+            } else |_| {}
+        }
         const h = console_in_handle orelse continue;
         var buf: [INPUT_RECORD_SIZE * 16]u8 = undefined;
         var n: DWORD = 0;
@@ -907,6 +934,7 @@ const Render = struct {
 };
 
 fn sinkThinking(ctx: *anyopaque, frag: []const u8, prev: bool, next: bool) void {
+    markActivity();
     const r: *Render = @ptrCast(@alignCast(ctx));
     if (!prev) r.thinking_started = true;
     if (g_think_brief) {
@@ -992,6 +1020,7 @@ fn closeBlocks(r: *Render) void {
 }
 
 fn sinkText(ctx: *anyopaque, frag: []const u8, prev: bool, next: bool) void {
+    markActivity();
     const r: *Render = @ptrCast(@alignCast(ctx));
     if (!prev) {
         setColor(CLR_DIM);
@@ -1008,6 +1037,7 @@ fn sinkText(ctx: *anyopaque, frag: []const u8, prev: bool, next: bool) void {
 }
 
 fn sinkTool(ctx: *anyopaque, name: []const u8, arguments: []const u8) void {
+    markActivity();
     const r: *Render = @ptrCast(@alignCast(ctx));
     closeBlocks(r);
     setColor(CLR_TOOL);
@@ -1024,6 +1054,7 @@ fn sinkTool(ctx: *anyopaque, name: []const u8, arguments: []const u8) void {
 }
 
 fn sinkToolDone(ctx: *anyopaque, name: []const u8, ok: bool, result: []const u8) void {
+    markActivity();
     const r: *Render = @ptrCast(@alignCast(ctx));
     _ = name;
     setColor(if (ok) CLR_DIM else CLR_ERR);
@@ -1039,6 +1070,7 @@ fn sinkToolDone(ctx: *anyopaque, name: []const u8, ok: bool, result: []const u8)
 }
 
 fn sinkStage(ctx: *anyopaque, msg: []const u8) void {
+    markActivity();
     const r: *Render = @ptrCast(@alignCast(ctx));
     closeBlocks(r);
     setColor(CLR_DIM);
@@ -1498,6 +1530,11 @@ pub fn run(allocator: std.mem.Allocator, cfg: *config.Config) !void {
             render.thinking_started = false;
             g_stop.store(false, .release);
             g_busy.store(true, .release);
+            // v3.7.2b: arm the silence heartbeat
+            const tick = GetTickCount();
+            g_last_activity.store(tick, .release);
+            g_turn_start.store(tick, .release);
+            g_beat_tick.store(0, .release);
             const response = ag.processMessage(utf8_input, pending_images.items, &sink) catch |err| {
                 g_busy.store(false, .release);
                 closeBlocks(&render);
