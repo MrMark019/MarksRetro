@@ -1,5 +1,19 @@
 # Changelog — MarksRetro
 
+## v3.7.3 (2026-12-10)
+- Rate-limit self-heal: provider burst-throttle replies ("Request rate
+  increased too quickly", 429, "throttl...") now back off (5s, then 15s,
+  max 3 retries, visible stage line) instead of landing in history as a
+  dead turn (field: five fast tool rounds tripped token-plan mid-task)
+- Request pacing: minimum 1s between outbound API calls - token-plan
+  explicitly asks clients to scale bursts smoothly; the agent loop is now
+  a gentle metronome by construction
+- file_write enforces the encoding iron rule at tool level: .ps1 written
+  with UTF-8 BOM + CRLF, .bat/.cmd folded to CRLF - a model-authored
+  finalize.ps1 (no BOM, Chinese comments) had exploded PowerShell 5.1's
+  ANSI parser mid long-task
+- Tests: 32/32 (normalizeScriptBytes + isRateLimitError suites)
+
 ## v3.7.2 (2026-12-10)
 - Bridge connection hygiene (root cause of two "eternal streaming" field
   stalls the same day): pooled upstream connections are evicted after 60s

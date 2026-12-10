@@ -4,7 +4,7 @@ const config = @import("core/config.zig");
 const agent = @import("core/agent.zig");
 const terminal_ui = @import("ui/terminal.zig");
 
-const version = "3.7.2"; // MarksRetro fork line; base: benmaster82/retro-agent v0.1.0
+const version = "3.7.3"; // MarksRetro fork line; base: benmaster82/retro-agent v0.1.0
 
 const Mode = enum {
     api,

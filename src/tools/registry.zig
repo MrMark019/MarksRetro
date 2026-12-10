@@ -636,16 +636,78 @@ fn toolFileWrite(allocator: std.mem.Allocator, arguments: []const u8, cfg: *conf
         }
     }
 
+    const final = normalizeScriptBytes(allocator, path, content);
+    defer if (final.ptr != content.ptr) allocator.free(final);
+
     const file = std.fs.cwd().createFile(path, .{}) catch |err| {
         return std.fmt.allocPrint(allocator, "Error creating file: {}", .{err}) catch "Error creating file.";
     };
     defer file.close();
 
-    file.writeAll(content) catch |err| {
+    file.writeAll(final) catch |err| {
         return std.fmt.allocPrint(allocator, "Error writing file: {}", .{err}) catch "Error writing file.";
     };
 
-    return try std.fmt.allocPrint(allocator, "Written {d} bytes to {s}", .{ content.len, path });
+    return try std.fmt.allocPrint(allocator, "Written {d} bytes to {s}", .{ final.len, path });
+}
+
+/// v3.7.3: the iron rule (HANDOFF: .ps1 must be UTF-8+BOM+CRLF, .bat CRLF) is
+/// enforced HERE so the model cannot get it wrong. Field failure: model wrote
+/// finalize.ps1 (UTF-8 no BOM, Chinese comments) -> PowerShell 5.1 parsed it
+/// as ANSI -> syntax error mid long-task. Returns an OWNED buffer when it
+/// transforms, otherwise the borrowed input (caller compares ptr to free).
+fn normalizeScriptBytes(allocator: std.mem.Allocator, path: []const u8, text: []const u8) []const u8 {
+    var is_ps1 = false;
+    var is_bat = false;
+    if (path.len >= 4) {
+        const ext = path[path.len - 4 ..];
+        is_ps1 = std.ascii.eqlIgnoreCase(ext, ".ps1");
+        is_bat = std.ascii.eqlIgnoreCase(ext, ".bat");
+    }
+    if (!is_bat and path.len >= 4) {
+        is_bat = is_bat or std.ascii.eqlIgnoreCase(path[path.len - 4 ..], ".cmd");
+    }
+    if (!is_ps1 and !is_bat) return text;
+
+    const has_bom = text.len >= 3 and text[0] == 0xEF and text[1] == 0xBB and text[2] == 0xBF;
+    var out = std.ArrayList(u8).initCapacity(allocator, text.len + 8) catch return text;
+    if (is_ps1 and !has_bom) {
+        out.appendSlice(allocator, "\xEF\xBB\xBF") catch {
+            out.deinit(allocator);
+            return text;
+        };
+    }
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        if (c == '\r') {
+            out.append(allocator, '\r') catch {
+                out.deinit(allocator);
+                return text;
+            };
+            out.append(allocator, '\n') catch {
+                out.deinit(allocator);
+                return text;
+            };
+            i += 1;
+            if (i < text.len and text[i] == '\n') i += 1;
+            continue;
+        }
+        if (c == '\n') {
+            out.appendSlice(allocator, "\r\n") catch {
+                out.deinit(allocator);
+                return text;
+            };
+            i += 1;
+            continue;
+        }
+        out.append(allocator, c) catch {
+            out.deinit(allocator);
+            return text;
+        };
+        i += 1;
+    }
+    return out.toOwnedSlice(allocator) catch text;
 }
 
 fn toolAlert(allocator: std.mem.Allocator, arguments: []const u8, cfg: *config.Config) ![]const u8 {
@@ -723,6 +785,29 @@ fn toolSystemInfo(allocator: std.mem.Allocator, _: []const u8, cfg: *config.Conf
     }
 
     return try buf.toOwnedSlice(allocator);
+}
+
+test "normalizeScriptBytes enforces the encoding iron rule" {
+    const alloc = std.testing.allocator;
+    // .ps1: BOM added + LF folded to CRLF
+    const a = normalizeScriptBytes(alloc, "D:\\x\\finaLize.PS1", "a\nb");
+    try std.testing.expectEqualStrings("\xEF\xBB\xBFa\r\nb", a);
+    alloc.free(a);
+    // .ps1 with BOM already: exactly one BOM survives
+    const b = normalizeScriptBytes(alloc, "d:/a/x.ps1", "\xEF\xBB\xBFhi");
+    try std.testing.expectEqualStrings("\xEF\xBB\xBFhi", b);
+    alloc.free(b);
+    // .bat: CRLF but NO BOM
+    const c = normalizeScriptBytes(alloc, "E:\\PLC\\m.bat", "r\nl");
+    try std.testing.expectEqualStrings("r\r\nl", c);
+    alloc.free(c);
+    // .cmd folded too
+    const d = normalizeScriptBytes(alloc, "w.cmd", "p\nq");
+    try std.testing.expectEqualStrings("p\r\nq", d);
+    alloc.free(d);
+    // plain text untouched (same bytes, borrowed - must NOT free)
+    const e = normalizeScriptBytes(alloc, "notes.txt", "x\ny");
+    try std.testing.expectEqualStrings("x\ny", e);
 }
 
 test "looksLikeImage sniffs four formats" {

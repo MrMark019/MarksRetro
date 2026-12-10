@@ -246,8 +246,13 @@ const summary_system_prompt =
     \\bullet lines only, no preamble.
 ;
 
-pub const SessionInfo = struct {
-    name: []const u8, // display name (file stem)
+/// v3.7.3: last outbound API call (GetTickCount ms). u32: x86-32 has no
+/// 64-bit atomic_value support (caught by the XP pass; host cannot).
+var g_last_api_tick = std.atomic.Value(u32).init(0);
+
+extern "kernel32" fn GetTickCount() callconv(.winapi) u32;
+
+pub const SessionInfo = struct {    name: []const u8, // display name (file stem)
     path: []const u8, // full relative path
     model: []const u8, // model recorded in the file
     updated: []const u8, // timestamp recorded
@@ -964,16 +969,49 @@ pub const Agent = struct {
     /// One retry only; a second failure surfaces verbatim so the user sees
     /// the provider's real complaint.
     fn callModel(self: *Agent, sink: ?*const Sink) !AgentResponse {
-        const resp = try self.callModelInner(sink);
-        if (resp.text) |t| {
-            if (!resp.text_streamed and std.mem.startsWith(u8, t, "Error:") and isOverflowError(t)) {
-                self.allocator.free(t);
-                Sink.stage(sink, "provider: context too long - compacting and retrying once");
-                try self.compactNow(sink, true);
-                return try self.callModelInner(sink);
+        var attempts: u32 = 0;
+        while (true) {
+            const resp = try self.callModelInner(sink);
+            if (resp.text) |t| {
+                if (!resp.text_streamed and std.mem.startsWith(u8, t, "Error:")) {
+                    if (attempts == 0 and isOverflowError(t)) {
+                        self.allocator.free(t);
+                        Sink.stage(sink, "provider: context too long - compacting and retrying once");
+                        try self.compactNow(sink, true);
+                        attempts += 1;
+                        continue;
+                    }
+                    // v3.7.3: token-plan bursts answer "Request rate increased
+                    // too quickly" (field 2026-12-10, five fast tool rounds).
+                    // Back off and retry; the screen says so instead of dying.
+                    if (attempts < 3 and isRateLimitError(t)) {
+                        self.allocator.free(t);
+                        const wait_ms: u64 = if (attempts <= 1) 5000 else 15000;
+                        Sink.stage(sink, "provider rate-limited - backing off before retry");
+                        std.Thread.sleep(wait_ms * std.time.ns_per_ms);
+                        attempts += 1;
+                        continue;
+                    }
+                }
             }
+            return resp;
         }
-        return resp;
+    }
+
+    /// Rate-limit / burst-throttle wordings (case-insensitive).
+    fn isRateLimitError(text: []const u8) bool {
+        const pats = [_][]const u8{
+            "rate increased too quickly",
+            "requests more smoothly",
+            "rate limit",
+            "too many requests",
+            "429",
+            "throttl",
+        };
+        for (pats) |p| {
+            if (std.ascii.indexOfIgnoreCase(text, p) != null) return true;
+        }
+        return false;
     }
 
     /// Case-insensitive scan for overflow wordings observed in the wild
@@ -993,6 +1031,14 @@ pub const Agent = struct {
     }
 
     fn callModelInner(self: *Agent, sink: ?*const Sink) !AgentResponse {
+        // v3.7.3: min spacing between consecutive API calls (token-plan
+        // explicitly asks clients to "scale requests more smoothly"; five
+        // fast tool rounds in a row were enough to trip its burst limiter).
+        const since = GetTickCount() -% g_last_api_tick.load(.acquire); // wrap-safe
+        if (since < 1000) {
+            std.Thread.sleep(@as(u64, 1000 - since) * std.time.ns_per_ms);
+        }
+        g_last_api_tick.store(GetTickCount(), .release);
         return switch (self.cfg.mode) {
             .api, .interactive => try transport.modelCall(
                 self.allocator,
@@ -1188,6 +1234,14 @@ test "utf8TailAlign" {
     try std.testing.expectEqual(@as(usize, 5), Agent.utf8TailAlign(e, 2));
     // Trailing partial: walk clamps at len so the tail slice is empty, never OOB
     try std.testing.expectEqual(@as(usize, 5), Agent.utf8TailAlign("A\xF0\x9F\x98\x80", 2));
+}
+
+test "isRateLimitError matches throttle wordings" {
+    try std.testing.expect(Agent.isRateLimitError("Error: provider said: Request rate increased too quickly. To ensure system stability, please adjust your client logic to scale requests more smoothly over time."));
+    try std.testing.expect(Agent.isRateLimitError("Error: provider returned HTTP error: {\"error\":{\"code\":\"429\",\"message\":\"Too Many Requests\"}}"));
+    try std.testing.expect(Agent.isRateLimitError("Error: provider said: Requests are being throttled"));
+    try std.testing.expect(!Agent.isRateLimitError("Error: connection dropped mid-response (read error)."));
+    try std.testing.expect(!Agent.isRateLimitError("Error: provider said: Invalid API key provided"));
 }
 
 test "isOverflowError matches provider wordings" {

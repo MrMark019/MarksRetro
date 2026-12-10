@@ -23,7 +23,8 @@ pub fn build(b: *std.Build) void {
             .target = final_target,
             .optimize = optimize,
             .strip = if (optimize == .ReleaseSmall) true else false,
-            .single_threaded = true,
+            // v3.7.3: threads ON - interrupt watchdog + rate backoff use
+            // std.Thread (all Win32 APIs used are XP-native).
         }),
     });
     if (final_target.result.os.tag == .windows) {
@@ -83,7 +84,7 @@ pub fn build(b: *std.Build) void {
                 .target = cross_target,
                 .optimize = .ReleaseSmall,
                 .strip = true,
-                .single_threaded = true,
+                // v3.7.3: threads ON (see main exe note)
             }),
         });
         if (cross_target.result.os.tag == .windows) {
