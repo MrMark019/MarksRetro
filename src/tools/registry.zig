@@ -343,13 +343,18 @@ pub fn waitWithTimeout(allocator: std.mem.Allocator, child: *std.process.Child, 
             }
             var data = list.toOwnedSlice(alloc) catch return error.OutOfMemory;
             if (truncated) {
-                data = std.mem.concat(alloc, u8, &.{ data, "\n[output truncated at 1MB]" }) catch data;
+                // Fork v3.7: cap is 32KB now (was 1MB) -- one 1MB tool_result
+                // saddled every later turn with ~550K real tokens and stalled
+                // the whole session (field incident auto-1796881646).
+                var tbuf: [128]u8 = undefined;
+                const marker = std.fmt.bufPrint(&tbuf, "\n[output truncated at {d}KB -- re-run with narrower scope, or write to a file and read selectively]", .{cap / 1024}) catch "\n[output truncated]";
+                data = std.mem.concat(alloc, u8, &.{ data, marker }) catch data;
             }
             return .{ .data = data, .truncated = truncated };
         }
     }.run;
 
-    const stdout_res = try readCapped(allocator, &child.stdout.?, 1024 * 1024);
+    const stdout_res = try readCapped(allocator, &child.stdout.?, 32 * 1024);
     const stdout_raw = stdout_res.data;
     const stderr_raw = if (child.stderr) |*se|
         (try readCapped(allocator, se, 64 * 1024)).data
