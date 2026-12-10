@@ -13,11 +13,15 @@
      （工作区内新目录），AccessDenied 立即消失。
    - 教训：遇到"目录明明可写却 AccessDenied"，先换缓存目录位置验证，
      不要浪费时间在 ACL 上（本会话用 diagnose-windows-sandbox-acl 查了一圈，结论 NOT_THIS_CLASS）。
-2. **zig 0.15.2 没有 `std.mem.indexOfUi8`**（老教材/旧代码里的名字），大小写不敏感子串
-   用 `std.ascii.indexOfIgnoreCase`。
-3. 从别的机器传编译资产：zip 会带出**双重同名目录**（解压后套一层），先摊平再干活。
+2. **zig 0.15.2 的 API 搬迁**：没有 `std.mem.indexOfUi8`（用 `std.ascii.indexOfIgnoreCase`）；
+   `std.time.sleep` 也没了（`std.Thread.sleep` 或干脆 extern kernel32 `Sleep`）。
+3. **XP 构建原先是 `single_threaded = true`**（build-xp.zig）——任何 `std.Thread.spawn`
+   直接 compileError。v3.7.2 起改为启用线程（看门狗需要），所用 API（CreateThread/Sleep/
+   Peek/FlushConsoleInput）全部 XP 原生，无 Vista+ 依赖；`host test` 不编译 terminal.zig，
+   这类错误只有 XP 构建才能暴露——**每次改完必须双构建**。
 4. 构建产物验证铁律：**哈希对比现网部署**（本仓库 dist 的 v3.6e = `24EDAACE…`，
-   v3.7 = `EB673C1D…`，`--version` 现已能直接分出血统）。
+   v3.7 = `EB673C1D…`，v3.7.2 起 micro-agent + retrobridge 双双入库，`--version` 直接分出血统）。
+5. 从别的机器传编译资产：zip 会带出**双重同名目录**（解压后套一层），先摊平再干活。
 
 ## B. Defender / 杀软
 

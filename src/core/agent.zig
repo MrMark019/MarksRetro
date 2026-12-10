@@ -473,6 +473,12 @@ pub const Agent = struct {
                         self.attachViewedImage(result["IMAGE_OK ".len..]);
                     }
 
+                    // Fork v3.7.2: per-round checkpoint save. Turns may span
+                    // dozens of tool rounds; without this, killing the agent
+                    // mid-turn loses EVERY completed round since the turn
+                    // began (field loss 2026-12-10, rounds 16:40-16:41).
+                    self.saveSession(null) catch {};
+
                     emitted += 1;
                 }
 

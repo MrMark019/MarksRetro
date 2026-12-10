@@ -17,7 +17,9 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = .ReleaseSmall,
             .strip = true,
-            .single_threaded = true,
+            // v3.7.2: threading enabled - the console interrupt watchdog
+            // spawns one poller thread. Every API it touches (CreateThread,
+            // Sleep, Peek/FlushConsoleInput) is native to Windows XP.
         }),
     });
     

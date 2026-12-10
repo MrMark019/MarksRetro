@@ -71,8 +71,10 @@ extern "kernel32" fn FillConsoleOutputAttribute(hConsoleOutput: HANDLE, wAttribu
 extern "kernel32" fn GetFileType(hFile: HANDLE) callconv(.winapi) DWORD;
 extern "kernel32" fn PeekConsoleInputW(hConsoleInput: HANDLE, lpBuffer: [*]u8, nLength: DWORD, lpNumberOfEventsRead: *DWORD) callconv(.winapi) BOOL;
 extern "kernel32" fn ReadConsoleInputW(hConsoleInput: HANDLE, lpBuffer: [*]u8, nLength: DWORD, lpNumberOfEventsRead: *DWORD) callconv(.winapi) BOOL;
+extern "kernel32" fn FlushConsoleInputBuffer(hConsoleInput: HANDLE) callconv(.winapi) BOOL;
 extern "kernel32" fn SetConsoleCtrlHandler(handlerRoutine: ?*const fn (DWORD) callconv(.winapi) BOOL, add: BOOL) callconv(.winapi) BOOL;
 extern "kernel32" fn GetTickCount() callconv(.winapi) DWORD; // ms since boot, wraps ~49 days
+extern "kernel32" fn Sleep(dwMilliseconds: DWORD) callconv(.winapi) void;
 
 const STD_INPUT_HANDLE: DWORD = @bitCast(@as(i32, -10));
 const FILE_TYPE_CHAR: DWORD = 2;
@@ -109,6 +111,46 @@ fn ctrlHandler(ctl_type: DWORD) callconv(.winapi) BOOL {
         return 1;
     }
     return 0;
+}
+
+/// Fork v3.7.2: interrupt watchdog. Under Windows Terminal (conpty) the
+/// CTRL_C_EVENT is NOT reliably delivered to SetConsoleCtrlHandler, so
+/// ctrlHandler never fires and a busy turn cannot be interrupted at all
+/// (field report: "本机打不断，别的电脑可以"). Raw KEY_EVENT records for
+/// ESC / Ctrl+C DO reach the input buffer in both hosts: peek them every
+/// 100 ms while a turn is in flight. NEVER ReadConsoleInput here (it would
+/// race the main thread's stdin line reader and pollEscPressed); instead
+/// flush the whole buffer after acting, so one press is one interrupt.
+/// (Side effect: text typed ahead during the turn is discarded - cheap.)
+fn interruptWatchdog() void {
+    while (true) {
+        Sleep(100); // kernel32 direct: XP-native, no std threading layer needed
+        if (!g_busy.load(.acquire)) continue;
+        const h = console_in_handle orelse continue;
+        var buf: [INPUT_RECORD_SIZE * 16]u8 = undefined;
+        var n: DWORD = 0;
+        if (PeekConsoleInputW(h, &buf, 16, &n) == 0) continue;
+        var i: usize = 0;
+        var hit = false;
+        while (i < n) : (i += 1) {
+            const base = i * INPUT_RECORD_SIZE;
+            if (std.mem.readInt(u16, buf[base..][0..2], .little) != 1) continue; // KEY_EVENT
+            const key_down = std.mem.readInt(u32, buf[base + 4 ..][0..4], .little);
+            if (key_down == 0) continue; // releases do not count
+            const vkey = std.mem.readInt(u16, buf[base + 8 ..][0..2], .little);
+            // KEY_EVENT_RECORD: control key state lives at record offset 10
+            const ctrl_state = std.mem.readInt(u32, buf[base + 14 ..][0..4], .little);
+            const ctrl_held = (ctrl_state & 0x6) != 0; // LEFT(0x2)/RIGHT(0x4)_CTRL_PRESSED
+            if (vkey == VK_ESCAPE or (vkey == 0x43 and ctrl_held) or vkey == 0x03) {
+                hit = true;
+                break;
+            }
+        }
+        if (hit) {
+            g_stop.store(true, .release);
+            _ = FlushConsoleInputBuffer(h);
+        }
+    }
 }
 
 /// Poll the console input buffer for a pressed ESC; consume events when found.
@@ -244,6 +286,10 @@ fn initInterruptPlumbing(stdin_handle: HANDLE) void {
     // ESC polling only works with a real console input handle
     if (GetFileType(stdin_handle) == FILE_TYPE_CHAR) {
         console_in_handle = stdin_handle;
+        // Fork v3.7.2: belt-and-braces interrupt path for WT/conpty
+        if (std.Thread.spawn(.{}, interruptWatchdog, .{})) |th| {
+            th.detach();
+        } else |_| {}
     }
 }
 

@@ -1,5 +1,22 @@
 # Changelog — MarksRetro
 
+## v3.7.2 (2026-12-10)
+- Bridge connection hygiene (root cause of two "eternal streaming" field
+  stalls the same day): pooled upstream connections are evicted after 60s
+  idle - Go 1.10 used to reuse sockets the provider had long dropped, so
+  every POST after a few minutes of quiet was written into a black hole;
+  ResponseHeaderTimeout 45s; and every read carries a 90s deadline, so a
+  mid-stream stall now surfaces as the standard "connection dropped" error
+  instead of hanging forever
+- Interrupt watchdog thread: while a turn runs, the console input buffer is
+  peeked every 100ms for raw ESC/Ctrl+C KEY_EVENT records - fixes "Ctrl+C
+  does nothing on Windows 11 + Windows Terminal" (conpty does not reliably
+  deliver CTRL_C_EVENT to SetConsoleCtrlHandler; classic conhost keeps
+  using the old path). The buffer is flushed after acting (type-ahead is
+  dropped; one press = one interrupt)
+- Per-tool-round checkpoint saves: killing the agent mid-turn now costs at
+  most the round in flight (lost a whole 16:40-16:41 tool chain today)
+
 ## v3.7.1 (2026-12-10)
 - NEW TOOL view_image: the model can finally look at images BY ITSELF - it
   passes a path, the agent validates the magic, encodes it and injects a
