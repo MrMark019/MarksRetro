@@ -1,5 +1,22 @@
 # Changelog — MarksRetro
 
+## v3.7 (2026-12-10)
+- Exec stdout truncation cap 1MB -> 32KB with an actionable marker (field
+  incident: one 1MB volume-table tool_result saddled every later turn with
+  ~550K real tokens -> streaming stalls, manual session surgery needed)
+- Compaction summary request gets its own 2048-token output cap (it used to
+  inherit the user's max_tokens through a path with no clamp-retry)
+- Transcript tail cut is UTF-8 aligned (a raw byte slice could split a CJK
+  sequence -> strict providers reject the summary forever -> silent
+  auto-compaction death)
+- No-op compactions are skipped: boundary hygiene leaving <4 summarizable
+  messages no longer burns a provider round or prints "compacted"
+- Context-length overflow 400s now force one compaction and retry the call
+  once (OpenAI/dashscope/anthropic wordings, case-insensitive; timeouts and
+  key errors deliberately do not trigger it)
+- --version reports the fork lineage (v3.7 vs stock v0.1.0) for field triage
+- Tests: 29/29 (utf8TailAlign + isOverflowError suites added)
+
 ## v3.6e (2026-11-20)
 - Stream forensics: SSE-embedded provider failures (`response.incomplete`,
   `response.failed`, mid-stream `error` events, chat-dialect error objects)
