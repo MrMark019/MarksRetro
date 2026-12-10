@@ -1,5 +1,21 @@
 # Changelog — MarksRetro
 
+## v3.7.1 (2026-12-10)
+- NEW TOOL view_image: the model can finally look at images BY ITSELF - it
+  passes a path, the agent validates the magic, encodes it and injects a
+  user-role message carrying the picture (tool messages are text-only in
+  all three dialects), visible to the model in the next round. Read-only
+  (plan-mode safe), whitelist + 3MB limit enforced, same loader as /img.
+  Root cause of the "FileTooBig on jpg" field report: file_read used
+  readToEndAlloc(64KB) and LEAKED error.FileTooBig for every real
+  screenshot, before the binary guard could even speak.
+- file_read: cap now TRUNCATES (marker text) instead of failing - covers
+  large text files with the same disease; image magic is sniffed from a
+  12-byte header first and redirects the model to view_image
+- loadImageFile/detectImageMime moved to agent.zig, shared by /img,
+  auto-attach and view_image (terminal keeps only its per-message cap)
+- Tests: 30/30 (looksLikeImage suite added)
+
 ## v3.7 (2026-12-10)
 - Exec stdout truncation cap 1MB -> 32KB with an actionable marker (field
   incident: one 1MB volume-table tool_result saddled every later turn with

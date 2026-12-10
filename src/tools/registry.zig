@@ -201,6 +201,19 @@ pub const ToolRegistry = struct {
             });
         }
 
+        // ── view_image: let the model SEE an image (v3.7.1) ──
+        if (self.cfg.tool_file_read_enabled) {
+            try self.tools.append(self.allocator, .{
+                .name = "view_image",
+                .description = "Show an image file (PNG/JPEG/GIF/WebP, max 3MB) to the model: the picture is injected into the conversation and you will SEE it in the next round. Use whenever you must inspect a screenshot, photo or diagram found on disk.",
+                .parameters_json =
+                \\{"type":"object","properties":{"path":{"type":"string","description":"Path to the image file to view"}},"required":["path"]}
+                ,
+                .execute = &toolViewImage,
+                .enabled = true,
+            });
+        }
+
         // ── file_write: write a file ──
         if (self.cfg.tool_file_write_enabled) {
             try self.tools.append(self.allocator, .{
@@ -520,22 +533,84 @@ fn toolFileRead(allocator: std.mem.Allocator, arguments: []const u8, cfg: *confi
     };
     defer file.close();
 
-    const raw = try file.readToEndAlloc(allocator, 64 * 1024);
+    // Fork v3.7.1: sniff first bytes FIRST. Old code did readToEndAlloc with
+    // a 64KB limit, so every real screenshot (>64KB) died with a leaked
+    // error.FileTooBig before the binary guard could even explain itself.
+    var hdr: [12]u8 = undefined;
+    const hn = file.readAll(&hdr) catch 0;
+    if (looksLikeImage(hdr[0..hn])) {
+        return try allocator.dupe(u8, "This is an IMAGE file. Call the view_image tool with the same path to actually see it (the picture arrives in the next round).");
+    }
+    file.seekTo(0) catch {};
 
-    // Fork v3.4: binary guard — images/executables as text are useless noise
-    // in the history (and cost tokens). Point the model at /img instead.
-    const probe = raw[0..@min(raw.len, 512)];
+    // Fork v3.7.1: the cap TRUNCATES, it does not fail (same policy as exec output).
+    var buf = try allocator.alloc(u8, 64 * 1024);
+    defer allocator.free(buf);
+    const n = try file.readAll(buf);
+    const text = if (n == buf.len)
+        try std.mem.concat(allocator, u8, &.{ buf[0..n], "\n[file truncated at 64KB — request fewer max_lines or a narrower path]" })
+    else
+        try allocator.dupe(u8, buf[0..n]);
+
+    // Fork v3.4: binary guard — executables as text are useless noise in the
+    // history (and cost tokens).
+    const probe = text[0..@min(text.len, 512)];
     var nul: usize = 0;
     for (probe) |b| {
         if (b == 0) nul += 1;
     }
-    if (nul > 4 or std.mem.startsWith(u8, raw, "\x89PNG\r\n\x1a\n") or std.mem.startsWith(u8, raw, "\xFF\xD8\xFF")) {
-        allocator.free(raw);
-        return std.fmt.allocPrint(allocator, "Error: '{s}' is a BINARY file (image/executable). To show it to the model use: /img {s}", .{ path, path });
+    if (nul > 4) {
+        allocator.free(text);
+        return try std.fmt.allocPrint(allocator, "Error: '{s}' is a BINARY file (executable/data, not text). If it is an image, call view_image instead.", .{path});
     }
 
     // Fork v3.3: ANSI/GBK files on XP are invalid UTF-8 for the API
-    return encoding.toValidUtf8(allocator, raw) catch raw;
+    return encoding.toValidUtf8(allocator, text) catch text;
+}
+
+/// Magic-number sniff shared with agent.loadImageFile (inlined here to keep
+/// the tools module free of agent imports — agent.zig imports this module).
+fn looksLikeImage(h: []const u8) bool {
+    if (h.len > 8 and std.mem.eql(u8, h[0..8], "\x89PNG\r\n\x1a\n")) return true;
+    if (h.len > 2 and h[0] == 0xFF and h[1] == 0xD8) return true;
+    if (h.len > 6 and (std.mem.eql(u8, h[0..6], "GIF87a") or std.mem.eql(u8, h[0..6], "GIF89a"))) return true;
+    if (h.len >= 12 and std.mem.startsWith(u8, h[0..4], "RIFF") and std.mem.eql(u8, h[8..12], "WEBP")) return true;
+    return false;
+}
+
+fn readPathAllowed(path: []const u8, cfg: *config.Config) bool {
+    if (cfg.tool_file_read_allowed_paths) |allowed| {
+        for (allowed) |prefix| {
+            if (std.mem.startsWith(u8, path, prefix)) return true;
+        }
+        return false;
+    }
+    return true;
+}
+
+/// Fork v3.7.1: view_image — validate only; the agent loop encodes the file
+/// and injects it as a follow-up user message (tool results carry text).
+fn toolViewImage(allocator: std.mem.Allocator, arguments: []const u8, cfg: *config.Config) ![]const u8 {
+    const path = try json_utils.extractJsonString(allocator, arguments, "path") orelse
+        return try allocator.dupe(u8, "Error: missing 'path' argument.");
+    defer allocator.free(path);
+    if (!readPathAllowed(path, cfg)) {
+        return try std.fmt.allocPrint(allocator, "Error: path '{s}' not in allowed_paths whitelist.", .{path});
+    }
+    const file = std.fs.cwd().openFile(path, .{}) catch |err| {
+        return std.fmt.allocPrint(allocator, "Error opening file: {}", .{err}) catch "Error opening file.";
+    };
+    defer file.close();
+    var hdr: [12]u8 = undefined;
+    const hn = file.readAll(&hdr) catch 0;
+    if (!looksLikeImage(hdr[0..hn])) {
+        return try std.fmt.allocPrint(allocator, "Error: '{s}' is not a PNG/JPEG/GIF/WebP image.", .{path});
+    }
+    const size = file.getEndPos() catch 0;
+    if (size > 3 * 1024 * 1024) {
+        return try std.fmt.allocPrint(allocator, "Error: image is {d}KB, limit is 3MB. Ask the user for a smaller export.", .{size / 1024});
+    }
+    return try std.mem.concat(allocator, u8, &.{ "IMAGE_OK ", path });
 }
 
 fn toolFileWrite(allocator: std.mem.Allocator, arguments: []const u8, cfg: *config.Config) ![]const u8 {
@@ -648,6 +723,16 @@ fn toolSystemInfo(allocator: std.mem.Allocator, _: []const u8, cfg: *config.Conf
     }
 
     return try buf.toOwnedSlice(allocator);
+}
+
+test "looksLikeImage sniffs four formats" {
+    try std.testing.expect(looksLikeImage("\x89PNG\r\n\x1a\nxxxx"));
+    try std.testing.expect(looksLikeImage("\xFF\xD8\xFF\xE0...."));
+    try std.testing.expect(looksLikeImage("GIF89a......"));
+    try std.testing.expect(looksLikeImage("RIFFxxxxWEBPxxxx"));
+    try std.testing.expect(!looksLikeImage("MZ........")); // PE exe
+    try std.testing.expect(!looksLikeImage("hello worl")); // text
+    try std.testing.expect(!looksLikeImage("")); // empty read
 }
 
 test "tool registry init" {

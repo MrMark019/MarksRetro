@@ -2062,37 +2062,16 @@ fn sanitizeName(buf: []u8, s: []const u8) []const u8 {
     return buf[0..n];
 }
 
-fn detectImageMime(raw: []const u8) ?[]const u8 {
-    if (raw.len > 8 and std.mem.eql(u8, raw[0..8], "\x89PNG\r\n\x1a\n")) return "image/png";
-    if (raw.len > 2 and raw[0] == 0xFF and raw[1] == 0xD8) return "image/jpeg";
-    if (raw.len > 6 and (std.mem.eql(u8, raw[0..6], "GIF87a") or std.mem.eql(u8, raw[0..6], "GIF89a"))) return "image/gif";
-    if (raw.len > 12 and std.mem.startsWith(u8, raw[0..4], "RIFF") and std.mem.eql(u8, raw[8..12], "WEBP")) return "image/webp";
-    return null;
-}
-
 /// Attach one image file to the pending list. Caller prints status.
+/// Fork v3.7.1: sniff/decode logic moved to agent_mod.loadImageFile (shared
+/// with the view_image tool); this keeps the per-message cap.
 fn attachImageFile(allocator: std.mem.Allocator, list: *std.ArrayList(agent_mod.Image), path: []const u8) bool {
     if (list.items.len >= 4) return false; // sane per-message cap
-    const file = std.fs.cwd().openFile(path, .{}) catch return false;
-    defer file.close();
-    const raw = file.readToEndAlloc(allocator, 3 * 1024 * 1024) catch return false;
-    defer allocator.free(raw);
-    const mime = detectImageMime(raw) orelse return false;
-    const b64 = std.base64.standard.Encoder.calcSize(raw.len);
-    const buf = allocator.alloc(u8, b64) catch return false;
-    _ = std.base64.standard.Encoder.encode(buf, raw);
-    const duped_path = allocator.dupe(u8, path) catch null;
-    list.append(allocator, .{
-        .mime = allocator.dupe(u8, mime) catch {
-            allocator.free(buf);
-            if (duped_path) |p| allocator.free(p);
-            return false;
-        },
-        .data_b64 = buf,
-        .path = duped_path,
-    }) catch {
-        allocator.free(buf);
-        if (duped_path) |p| allocator.free(p);
+    const img = agent_mod.loadImageFile(allocator, path) orelse return false;
+    list.append(allocator, img) catch {
+        allocator.free(img.data_b64);
+        allocator.free(img.mime);
+        if (img.path) |p| allocator.free(p);
         return false;
     };
     return true;
@@ -2164,7 +2143,7 @@ fn attachImage(stdout: std.fs.File, allocator: std.mem.Allocator, list: *std.Arr
         setColor(CLR_ERR);
         if (raw.len > 3 * 1024 * 1024) {
             try stdout.writeAll("  image too large (>3MB)\n\n");
-        } else if (detectImageMime(raw) == null) {
+        } else if (agent_mod.detectImageMime(raw) == null) {
             try stdout.writeAll("  unsupported image (need png/jpg/gif/webp)\n\n");
         } else {
             try stdout.writeAll("  attach failed (out of memory?)\n\n");

@@ -12,6 +12,37 @@ pub const Image = struct {
     path: ?[]const u8 = null,
 };
 
+/// Fork v3.7.1: shared image sniff (was private to terminal.zig).
+pub fn detectImageMime(raw: []const u8) ?[]const u8 {
+    if (raw.len > 8 and std.mem.eql(u8, raw[0..8], "\x89PNG\r\n\x1a\n")) return "image/png";
+    if (raw.len > 2 and raw[0] == 0xFF and raw[1] == 0xD8) return "image/jpeg";
+    if (raw.len > 6 and (std.mem.eql(u8, raw[0..6], "GIF87a") or std.mem.eql(u8, raw[0..6], "GIF89a"))) return "image/gif";
+    if (raw.len > 12 and std.mem.startsWith(u8, raw[0..4], "RIFF") and std.mem.eql(u8, raw[8..12], "WEBP")) return "image/webp";
+    return null;
+}
+
+/// Load an image file (magic-checked, <=3 MB) into an owned Image.
+/// Returns null on any failure: unreadable, not an image, oversized.
+/// Used by /img, auto-attach, and the view_image tool.
+pub fn loadImageFile(allocator: std.mem.Allocator, path: []const u8) ?Image {
+    const file = std.fs.cwd().openFile(path, .{}) catch return null;
+    defer file.close();
+    const raw = file.readToEndAlloc(allocator, 3 * 1024 * 1024) catch return null;
+    defer allocator.free(raw);
+    const mime = detectImageMime(raw) orelse return null;
+    const b64 = std.base64.standard.Encoder.calcSize(raw.len);
+    const buf = allocator.alloc(u8, b64) catch return null;
+    _ = std.base64.standard.Encoder.encode(buf, raw);
+    return .{
+        .mime = allocator.dupe(u8, mime) catch {
+            allocator.free(buf);
+            return null;
+        },
+        .data_b64 = buf,
+        .path = allocator.dupe(u8, path) catch null,
+    };
+}
+
 /// A single message in conversation history
 pub const Message = struct {
     role: Role,
@@ -436,6 +467,12 @@ pub const Agent = struct {
                         .tool_id = owned_id_result,
                         .tool_name = owned_name_result,
                     });
+
+                    // Fork v3.7.1: view_image validated OK - inject the picture.
+                    if (std.mem.startsWith(u8, result, "IMAGE_OK ")) {
+                        self.attachViewedImage(result["IMAGE_OK ".len..]);
+                    }
+
                     emitted += 1;
                 }
 
@@ -962,6 +999,48 @@ pub const Agent = struct {
             .offline => try transport.fileQueueCall(self.allocator, self.cfg, self.history.items),
             .local => try transport.localCall(self.allocator, self.cfg, self.history.items),
         };
+    }
+
+    /// Fork v3.7.1: load the view_image target as an Image and append a
+    /// user-role message carrying it (all three API dialects send tool
+    /// messages as text-only, so the picture must ride a user turn; the
+    /// model literally sees it on the next round). Any failure is annotated
+    /// back into history so the model stops trusting the IMAGE_OK ack.
+    fn attachViewedImage(self: *Agent, img_path: []const u8) void {
+        const img = loadImageFile(self.allocator, img_path) orelse {
+            self.noteViewImageFailure();
+            return;
+        };
+        const one = self.allocator.alloc(Image, 1) catch {
+            self.freeImageParts(img);
+            self.noteViewImageFailure();
+            return;
+        };
+        one[0] = img;
+        const label = self.allocator.dupe(u8, "[view_image attached - the picture is part of this message]") catch {
+            self.allocator.free(one);
+            self.freeImageParts(img);
+            self.noteViewImageFailure();
+            return;
+        };
+        self.history.append(self.allocator, .{ .role = .user, .content = label, .images = one }) catch {
+            self.allocator.free(label);
+            self.allocator.free(one);
+            self.freeImageParts(img);
+            self.noteViewImageFailure();
+            return;
+        };
+    }
+
+    fn noteViewImageFailure(self: *Agent) void {
+        const label = self.allocator.dupe(u8, "[view_image] the file could not be loaded into an image (size/memory)") catch return;
+        self.history.append(self.allocator, .{ .role = .user, .content = label }) catch self.allocator.free(label);
+    }
+
+    fn freeImageParts(self: *Agent, img: Image) void {
+        self.allocator.free(img.mime);
+        self.allocator.free(img.data_b64);
+        if (img.path) |p| self.allocator.free(p);
     }
 
     fn executeTool(self: *Agent, call: ToolCall) ![]const u8 {
