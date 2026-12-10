@@ -576,6 +576,14 @@ pub const Agent = struct {
         try self.compactNow(sink, true);
     }
 
+    /// Walk a byte index forward to the next UTF-8 sequence start
+    /// (a continuation byte has pattern 10xxxxxx). Pure: unit tested.
+    fn utf8TailAlign(s: []const u8, idx: usize) usize {
+        var i = idx;
+        while (i > 0 and i < s.len and (s[i] & 0xC0) == 0x80) i += 1;
+        return i;
+    }
+
     /// Summarize the oldest chunk of the conversation into one note message.
     /// Keeps head pair + the freshest keep_recent messages.
     pub fn compactNow(self: *Agent, sink: ?*const Sink, auto: bool) !void {
@@ -598,7 +606,11 @@ pub const Agent = struct {
         while (cut > keep_head and self.history.items[cut - 1].role == .tool_call) : (cut -= 1)
         {}
 
-        if (cut <= keep_head + 1) {
+        if (cut < keep_head + 4) {
+            // Fork v3.7: boundary hygiene can push the cut forward through a
+            // dense tool_call/tool_result chain until barely anything remains
+            // to summarize. Running the summarizer then burns an API round and
+            // prints "compacted" while freeing nothing (per-round churn).
             if (!auto) Sink.stage(sink, "nothing to compact yet");
             return;
         }
@@ -622,10 +634,14 @@ pub const Agent = struct {
             if (msg.tool_name) |n| transcript.writer(self.allocator).print(" (tool: {s})", .{n}) catch {};
             transcript.appendSlice(self.allocator, "\n") catch {};
         }
-        // Bound transcript size: keep the tail (most recent matters most)
+        // Bound transcript size: keep the tail (most recent matters most).
+        // Fork v3.7: align the cut to a UTF-8 boundary — a raw byte slice can
+        // land mid-sequence (Chinese tool output!), making the summary request
+        // invalid UTF-8; strict providers then reject the whole body and the
+        // automatic compaction dies SILENTLY, forever, at the same spot.
         const max_transcript: usize = 48 * 1024;
         const ttext = if (transcript.items.len > max_transcript)
-            transcript.items[transcript.items.len - max_transcript ..]
+            transcript.items[utf8TailAlign(transcript.items, transcript.items.len - max_transcript)..]
         else
             transcript.items;
 
@@ -1038,6 +1054,21 @@ fn transport_writeJsonString(writer: anytype, s: []const u8) !void {
         }
     }
     try writer.writeByte('"');
+}
+
+test "utf8TailAlign" {
+    // ASCII: every byte is a boundary, must not move.
+    try std.testing.expectEqual(@as(usize, 3), Agent.utf8TailAlign("abcdef", 3));
+    // Chinese: 'a' + "汉"(E6 B1 89) + 'b'  ->  idx 1 = start, 2/3 = continuation
+    const s = "a汉b";
+    try std.testing.expectEqual(@as(usize, 1), Agent.utf8TailAlign(s, 1));
+    try std.testing.expectEqual(@as(usize, 4), Agent.utf8TailAlign(s, 2));
+    try std.testing.expectEqual(@as(usize, 4), Agent.utf8TailAlign(s, 3));
+    // 4-byte emoji: A + U+1F600 + B
+    const e = "A\xF0\x9F\x98\x80" ++ "B";
+    try std.testing.expectEqual(@as(usize, 5), Agent.utf8TailAlign(e, 2));
+    // Trailing partial: walk clamps at len so the tail slice is empty, never OOB
+    try std.testing.expectEqual(@as(usize, 5), Agent.utf8TailAlign("A\xF0\x9F\x98\x80", 2));
 }
 
 test "agent init" {
