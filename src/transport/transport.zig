@@ -1468,7 +1468,10 @@ pub fn simpleCompletion(
 ) ![]const u8 {
     const url = try buildApiUrl(allocator, cfg);
     defer allocator.free(url);
-    const body = try buildRequestBody(allocator, cfg, history, null, .{ .stream = false, .thinking = false });
+    // Fork v3.7: a summary needs ~1-2K output tokens, not the user's 128K
+    // max_tokens inherited via cfg. Endpoints that 400 on oversized
+    // max_tokens would then kill compaction silently (no clamp retry here).
+    const body = try buildRequestBody(allocator, cfg, history, null, .{ .stream = false, .thinking = false, .max_tok_override = 2048 });
     defer allocator.free(body);
 
     const res = try httpPostFull(allocator, url, body, cfg);
