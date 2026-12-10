@@ -915,7 +915,41 @@ pub const Agent = struct {
     }
 
     // ─────────────────────────────────────────
+    /// Fork v3.7: context-length overflow (provider 400) used to be dumped
+    /// into history as an error message while compressible sections still
+    /// existed. Now: force one compaction pass and retry the call once.
+    /// One retry only; a second failure surfaces verbatim so the user sees
+    /// the provider's real complaint.
     fn callModel(self: *Agent, sink: ?*const Sink) !AgentResponse {
+        const resp = try self.callModelInner(sink);
+        if (resp.text) |t| {
+            if (!resp.text_streamed and std.mem.startsWith(u8, t, "Error:") and isOverflowError(t)) {
+                self.allocator.free(t);
+                Sink.stage(sink, "provider: context too long - compacting and retrying once");
+                try self.compactNow(sink, true);
+                return try self.callModelInner(sink);
+            }
+        }
+        return resp;
+    }
+
+    /// Case-insensitive scan for overflow wordings observed in the wild
+    /// (OpenAI / dashscope / anthropic phrasing families).
+    fn isOverflowError(text: []const u8) bool {
+        const pats = [_][]const u8{
+            "context length",     // "maximum context length is N tokens"
+            "input length",       // dashscope "Range of input length should be [1, N]"
+            "prompt is too long", // anthropic
+            "too many tokens",
+            "exceeds the maximum",
+        };
+        for (pats) |p| {
+            if (std.mem.indexOfUi8(text, p) != null) return true;
+        }
+        return false;
+    }
+
+    fn callModelInner(self: *Agent, sink: ?*const Sink) !AgentResponse {
         return switch (self.cfg.mode) {
             .api, .interactive => try transport.modelCall(
                 self.allocator,
@@ -1069,6 +1103,18 @@ test "utf8TailAlign" {
     try std.testing.expectEqual(@as(usize, 5), Agent.utf8TailAlign(e, 2));
     // Trailing partial: walk clamps at len so the tail slice is empty, never OOB
     try std.testing.expectEqual(@as(usize, 5), Agent.utf8TailAlign("A\xF0\x9F\x98\x80", 2));
+}
+
+test "isOverflowError matches provider wordings" {
+    try std.testing.expect(Agent.isOverflowError("Error: provider said: This model's maximum context length is 131072 tokens, however you requested 200000"));
+    try std.testing.expect(Agent.isOverflowError("Error: provider said: Range of input length should be [1, 32768]"));
+    try std.testing.expect(Agent.isOverflowError("Error: provider said: prompt is too long: 250000 tokens"));
+    try std.testing.expect(Agent.isOverflowError("Error: too many Tokens in input")); // case-insensitive
+    // Must NOT match: transient / unrelated failures - compacting cannot fix these
+    try std.testing.expect(!Agent.isOverflowError("Error: connection dropped mid-response (read error)."));
+    try std.testing.expect(!Agent.isOverflowError("Error: provider returned HTTP error: dial tcp i/o timeout"));
+    try std.testing.expect(!Agent.isOverflowError("Error: provider said: Invalid API key provided"));
+    try std.testing.expect(!Agent.isOverflowError("Error: stream produced no content. (provider said: max_output_tokens)"));
 }
 
 test "agent init" {
